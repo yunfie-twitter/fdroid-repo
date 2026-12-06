@@ -1,0 +1,11 @@
+repo_url: https://fdroid.yunfie.date/repo
+repo_name: Palleria Repo
+repo_description: |-
+  Mirror repository for Palleria releases.
+
+repo_keyalias: Palleria
+keydname: CN=yunfy-store, OU=Yunfy Store, O=Yunfy, L=Kurume, ST=Fukuoka, C=JP
+keystore: keystore.jks
+
+archive_older: 0
+per_app_repos: false
