@@ -40,19 +40,23 @@ jobs:
           java-version: "17"
 
       - name: Install Android build tools
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           set -euo pipefail
 
-          yes | sdkmanager --licenses >/dev/null
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-          sdkmanager --install \
+          yes | "$SDKMANAGER" --licenses >/dev/null
+
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "build-tools;35.0.0"
 
-          AAPT2="$(find /usr/local/lib/android/sdk -type f -name aapt2 | sort | tail -n 1)"
-          test -n "$AAPT2"
+          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          test -x "$AAPT2"
 
-          echo "$(dirname "$AAPT2")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
 
           echo "aapt2: $AAPT2"
           "$AAPT2" version
