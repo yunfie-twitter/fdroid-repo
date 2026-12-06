@@ -1,9 +1,6 @@
 name: Publish F-Droid Pages
 
 on:
-  repository_dispatch:
-    types:
-      - palleria-release
   workflow_dispatch:
     inputs:
       tag:
@@ -23,10 +20,31 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
+      - name: Prepare SHA-256 workspace
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          rm -rf "${GITHUB_WORKSPACE:?}"/*
+          rm -rf "${GITHUB_WORKSPACE:?}"/.[!.]* 2>/dev/null || true
+
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global init.defaultBranch main
+
+          git clone \
+            --object-format=sha256 \
+            --depth=1 \
+            "https://x-access-token:${GH_TOKEN}@github.com/yunfie-twitter/fdroid-repo.git" \
+            "$GITHUB_WORKSPACE"
+
+          cd "$GITHUB_WORKSPACE"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          echo "Repository object format:"
+          git rev-parse --show-object-format
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,12 +68,9 @@ jobs:
       - name: Resolve Palleria release tag
         id: tag
         env:
-          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ -n "$DISPATCH_TAG" ]; then
-            echo "tag=$DISPATCH_TAG" >> "$GITHUB_OUTPUT"
-          elif [ -n "$INPUT_TAG" ]; then
+          if [ -n "$INPUT_TAG" ]; then
             echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           else
             echo "tag=latest" >> "$GITHUB_OUTPUT"
@@ -77,14 +92,23 @@ jobs:
         working-directory: fdroid
         run: fdroid update --pretty
 
+      - name: Restore F-Droid keystore
+        env:
+          FDROID_KEYSTORE: ${{ secrets.FDROID_KEYSTORE }}
+        run: |
+          echo "$FDROID_KEYSTORE" | base64 --decode > fdroid/keystore.jks
+          chmod 600 fdroid/keystore.jks
+
       - name: Sign F-Droid index
         working-directory: fdroid
         env:
-          FDROID_KEYSTORE: ${{ secrets.FDROID_KEYSTORE }}
           FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
-          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
           FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
         run: fdroid signindex
+
+      - name: Remove F-Droid keystore
+        if: always()
+        run: rm -f fdroid/keystore.jks
 
       - name: Generate APK redirect map
         run: |
@@ -92,49 +116,15 @@ jobs:
             --mirror-dir .mirror-staging \
             --output .mirror-staging/redirect-map.json
 
-      - name: Install Wrangler
-        run: npm install -g wrangler
-
-      - name: Update Cloudflare KV
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          mapping = json.loads(
-              Path(".mirror-staging/redirect-map.json").read_text(encoding="utf-8")
-          )
-
-          output_dir = Path(".mirror-staging/kv")
-          output_dir.mkdir(parents=True, exist_ok=True)
-
-          for file_name, entry in mapping.items():
-              target = output_dir / f"{file_name}.json"
-              target.write_text(
-                  json.dumps(entry, ensure_ascii=False),
-                  encoding="utf-8",
-              )
-          PY
-
-          for file in .mirror-staging/kv/*.json; do
-            key="$(basename "$file" .json)"
-
-            wrangler kv key put \
-              --binding STORE_KV \
-              "$key" \
-              --path "$file"
-          done
-
       - name: Prepare pages branch
         run: |
+          set -euo pipefail
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if git ls-remote --exit-code --heads origin pages >/dev/null 2>&1; then
-            git fetch origin pages --depth=1
+            git fetch origin pages
             git checkout -B pages origin/pages
           else
             git checkout --orphan pages
