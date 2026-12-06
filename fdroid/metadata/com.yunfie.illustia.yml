@@ -1,0 +1,15 @@
+Categories:
+  - Internet
+License: GPL-3.0-or-later
+AuthorName: yunfie
+SourceCode: https://github.com/yunfie-twitter/Palleria
+IssueTracker: https://github.com/yunfie-twitter/Palleria/issues
+WebSite: https://palleria.yunfie.date/
+
+Name: Palleria
+Summary: Modern, fast and open-source Pixiv client for Android
+Description: |-
+  Palleria is a modern, high-performance, open-source Pixiv client
+  for Android.
+
+AutoName: Palleria

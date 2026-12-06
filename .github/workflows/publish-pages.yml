@@ -1,0 +1,166 @@
+name: Publish F-Droid Pages
+
+on:
+  repository_dispatch:
+    types:
+      - palleria-release
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Palleria release tag"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-fdroid-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install fdroidserver
+        run: |
+          python -m pip install --upgrade pip
+          pip install fdroidserver pyyaml requests
+
+      - name: Resolve Palleria release tag
+        id: tag
+        env:
+          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "$DISPATCH_TAG" ]; then
+            echo "tag=$DISPATCH_TAG" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_TAG" ]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mirror Palleria releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          python scripts/mirror_palleria.py \
+            --source-repo yunfie-twitter/Palleria \
+            --tag "$TAG" \
+            --package-id com.yunfie.illustia \
+            --fdroid-dir fdroid \
+            --staging-dir .mirror-staging
+
+      - name: Update F-Droid index
+        working-directory: fdroid
+        run: fdroid update --pretty
+
+      - name: Sign F-Droid index
+        working-directory: fdroid
+        env:
+          FDROID_KEYSTORE: ${{ secrets.FDROID_KEYSTORE }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+        run: fdroid signindex
+
+      - name: Generate APK redirect map
+        run: |
+          python scripts/generate_redirect_map.py \
+            --mirror-dir .mirror-staging \
+            --output .mirror-staging/redirect-map.json
+
+      - name: Install Wrangler
+        run: npm install -g wrangler
+
+      - name: Update Cloudflare KV
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          mapping = json.loads(
+              Path(".mirror-staging/redirect-map.json").read_text(encoding="utf-8")
+          )
+
+          output_dir = Path(".mirror-staging/kv")
+          output_dir.mkdir(parents=True, exist_ok=True)
+
+          for file_name, entry in mapping.items():
+              target = output_dir / f"{file_name}.json"
+              target.write_text(
+                  json.dumps(entry, ensure_ascii=False),
+                  encoding="utf-8",
+              )
+          PY
+
+          for file in .mirror-staging/kv/*.json; do
+            key="$(basename "$file" .json)"
+
+            wrangler kv key put \
+              --binding STORE_KV \
+              "$key" \
+              --path "$file"
+          done
+
+      - name: Prepare pages branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin pages >/dev/null 2>&1; then
+            git fetch origin pages --depth=1
+            git checkout -B pages origin/pages
+          else
+            git checkout --orphan pages
+            git rm -rf --cached . >/dev/null 2>&1 || true
+          fi
+
+          rm -rf ./*
+          cp -a fdroid/repo/. .
+
+          echo "fdroid.yunfie.date" > CNAME
+
+          find . -type f -name '*.apk' -delete
+
+          if [ -f .mirror-staging/redirect-map.json ]; then
+            mkdir -p .well-known
+            cp .mirror-staging/redirect-map.json .well-known/redirect-map.json
+          fi
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No Pages changes"
+            exit 0
+          fi
+
+          git commit -m "chore(pages): mirror Palleria releases"
+
+      - name: Push pages branch
+        run: git push origin pages
