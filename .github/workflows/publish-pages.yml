@@ -1,6 +1,9 @@
 name: Publish F-Droid Pages
 
 on:
+  repository_dispatch:
+    types:
+      - palleria-release
   workflow_dispatch:
     inputs:
       tag:
@@ -20,31 +23,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Prepare SHA-256 workspace
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          rm -rf "${GITHUB_WORKSPACE:?}"/*
-          rm -rf "${GITHUB_WORKSPACE:?}"/.[!.]* 2>/dev/null || true
-
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global init.defaultBranch main
-
-          git clone \
-            --object-format=sha256 \
-            --depth=1 \
-            "https://x-access-token:${GH_TOKEN}@github.com/yunfie-twitter/fdroid-repo.git" \
-            "$GITHUB_WORKSPACE"
-
-          cd "$GITHUB_WORKSPACE"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          echo "Repository object format:"
-          git rev-parse --show-object-format
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -57,8 +39,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+
+          yes | sdkmanager --licenses >/dev/null
+
+          sdkmanager --install \
+            "platform-tools" \
+            "build-tools;35.0.0"
+
+          AAPT2="$(find /usr/local/lib/android/sdk -type f -name aapt2 | sort | tail -n 1)"
+          test -n "$AAPT2"
+
+          echo "$(dirname "$AAPT2")" >> "$GITHUB_PATH"
+
+          echo "aapt2: $AAPT2"
+          "$AAPT2" version
 
       - name: Install fdroidserver
         run: |
@@ -68,9 +65,12 @@ jobs:
       - name: Resolve Palleria release tag
         id: tag
         env:
+          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ -n "$INPUT_TAG" ]; then
+          if [ -n "$DISPATCH_TAG" ]; then
+            echo "tag=$DISPATCH_TAG" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_TAG" ]; then
             echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           else
             echo "tag=latest" >> "$GITHUB_OUTPUT"
