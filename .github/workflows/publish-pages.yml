@@ -45,9 +45,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          SDKMANAGER="$(find "$ANDROID_HOME" -type f -name sdkmanager | sort | tail -n 1)"
+          test -n "$SDKMANAGER"
+          test -x "$SDKMANAGER"
 
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          echo "sdkmanager: $SDKMANAGER"
+          "$SDKMANAGER" --version
+
+          yes | "$SDKMANAGER" --licenses
 
           "$SDKMANAGER" --install \
             "platform-tools" \
